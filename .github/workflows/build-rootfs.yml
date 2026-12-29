@@ -6,7 +6,7 @@ on:
       trigger_release:
         description: "Also create a GitHub release after build"
         type: boolean
-        default: false
+        default: true
       releasever:
         type: string
         default: "45"
@@ -220,6 +220,7 @@ jobs:
 
       - name: Finalize rootfs and build ESP images
         run: |
+          sudo fstrim -v ./rootfs || true
           sudo umount ./rootfs
           rmdir ./rootfs
           sudo e2fsck -f -y ./rootfs-base.img || true
@@ -280,7 +281,7 @@ jobs:
             installer
             META-INF
           retention-days: 90
-          compression-level: 5
+          compression-level: 9
 
   trigger-release:
     if: ${{ inputs.trigger_release == true }}

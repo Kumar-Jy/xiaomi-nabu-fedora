@@ -291,5 +291,6 @@ for grp in wheel audio video storage optical i2c input; do
 done
 
 chroot "$ROOTFS" dnf clean all || true
+rm -rf "$ROOTFS/var/cache/dnf/"* "$ROOTFS/var/cache/libdnf5/"* "$ROOTFS/var/tmp/"* "$ROOTFS/tmp/"*
 
 printf 'kernel_release=%s\nkernel_nevra=%s\n' "$KERNEL_RELEASE" "$KERNEL_NEVRA" > /work/kernel-info.out

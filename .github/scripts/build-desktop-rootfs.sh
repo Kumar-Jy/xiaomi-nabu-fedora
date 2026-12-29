@@ -73,7 +73,7 @@ elif [ "$DESKTOP" = "plasma-mobile" ]; then
         plasma-discover-offline-updates flatpak flatpak-kcm
         xdg-desktop-portal xdg-desktop-portal-kde polkit-kde
         angelfish qmlkonsole plasma-camera kclock koko
-        dolphin konsole okular kalk krecorder
+        dolphin okular kalk krecorder
         qt6-qtimageformats qt6-qtsvg xdg-user-dirs
     )
     DESKTOP_PACKAGES+=(plasma-keyboard-full-layout)
@@ -316,3 +316,4 @@ cp -a "$ROOTFS/boot/efi/EFI/"* /work/efi/
 rm -rf "$ROOTFS/boot/efi/"*
 
 chroot "$ROOTFS" dnf clean all || true
+rm -rf "$ROOTFS/var/cache/dnf/"* "$ROOTFS/var/cache/libdnf5/"* "$ROOTFS/var/tmp/"* "$ROOTFS/tmp/"*
