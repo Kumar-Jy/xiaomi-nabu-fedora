@@ -1,0 +1,259 @@
+name: Build Fedora Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      trigger_release:
+        description: "Also create a GitHub release after build"
+        type: boolean
+        default: false
+      releasever:
+        type: string
+        default: "45"
+        description: "Fedora releasever matching nabu-pkgs RPMs (e.g. 45, 44, rawhide)"
+      kernel_track:
+        type: choice
+        default: "7.4"
+        description: "nabu-pkgs kernel track / release to build (7.4 default)"
+        options:
+          - "7.4"
+          - "7.3"
+
+permissions:
+  contents: read
+
+jobs:
+  build-base:
+    name: Build Fedora base rootfs
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      kernel_release: ${{ steps.rootfs.outputs.kernel_release }}
+      kernel_nevra: ${{ steps.rootfs.outputs.kernel_nevra }}
+    env:
+      RELEASEVER: ${{ inputs.releasever || '45' }}
+      KERNEL_TRACK: ${{ inputs.kernel_track || '7.4' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman e2fsprogs dosfstools curl unzip zip p7zip-full pigz
+
+      - name: Download nabu-pkgs Fedora RPMs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          case "$KERNEL_TRACK" in
+            7.3) REPO_TAG="fedora" ;;
+            7.4) REPO_TAG="fedora-7.4" ;;
+            *) echo "ERROR: unknown kernel_track '$KERNEL_TRACK'" >&2; exit 1 ;;
+          esac
+          echo "==> Downloading nabu-pkgs release '$REPO_TAG' (kernel track $KERNEL_TRACK)"
+          mkdir -p nabu-rpm-repo
+          gh release download "$REPO_TAG" \
+            --repo Kumar-Jy/nabu-pkgs \
+            --dir nabu-rpm-repo \
+            --clobber
+          if [ -f nabu-rpm-repo/repodata.tar.gz ]; then
+            tar -xzf nabu-rpm-repo/repodata.tar.gz -C nabu-rpm-repo
+            rm -f nabu-rpm-repo/repodata.tar.gz
+          fi
+          ls -lh nabu-rpm-repo/
+
+      - name: Build base rootfs in container
+        id: rootfs
+        run: |
+          mkdir -p rootfs
+          chmod +x .github/scripts/*.sh root-setup-files/nabu-uki-regenerate root-setup-files/90-nabu-uki.install
+          sudo podman run --rm -i --privileged \
+            -v "$PWD:/work" \
+            -w /work \
+            -e RELEASEVER="$RELEASEVER" \
+            -e KERNEL_TRACK="$KERNEL_TRACK" \
+            "registry.fedoraproject.org/fedora:${RELEASEVER}" \
+            bash /work/.github/scripts/build-base-rootfs.sh
+          cat kernel-info.out >> "$GITHUB_OUTPUT"
+
+      - name: Create base rootfs image
+        run: |
+          SIZE_MB=$(sudo du -sm rootfs | awk '{print int($1 * 1.25) + 4096}')
+          truncate -s "${SIZE_MB}M" ./rootfs-base.img
+          sudo mkfs.ext4 -F -L linux -d ./rootfs ./rootfs-base.img
+          sudo e2fsck -f -y ./rootfs-base.img || true
+          pigz -1 -c ./rootfs-base.img > ./rootfs-base.img.gz
+          rm -f ./rootfs-base.img
+
+      - name: Build rEFInd update ZIP
+        run: |
+          set -euo pipefail
+          mkdir -p efi
+          sudo cp -a ./rootfs/boot/efi/EFI/. ./efi/
+          sudo chown -R "$USER:$USER" ./efi/
+          zip -q -5 -r fedora-nabu-refind.zip META-INF bin DBKP efi installer -x 'efi/fedora/*'
+          unzip -tq fedora-nabu-refind.zip
+          entries=$(unzip -Z1 fedora-nabu-refind.zip)
+          for file in \
+            META-INF/com/google/android/update-binary \
+            META-INF/com/google/android/updater-script \
+            bin/bcdctl DBKP/DualBootKernelPatcher DBKP/DualBoot.Sm8150.cfg \
+            DBKP/ShellCode.NabuPStore.bin DBKP/magiskboot DBKP/SM8150_EFI.fd \
+            DBKP/uefi.img DBKP/empty_vendor_boot.img \
+            efi/BOOT/bootaa64.efi efi/BOOT/refind.conf; do
+            test -s "$file" && grep -Fxq "$file" <<< "$entries" || {
+              echo "Missing $file in rEFInd update ZIP" >&2; exit 1;
+            }
+          done
+          if grep -Eq '^(images/|efi/fedora/)' <<< "$entries"; then
+            echo "Unexpected partition image or prebuilt UKI in rEFInd update ZIP" >&2
+            exit 1
+          fi
+
+      - name: Write build metadata
+        run: |
+          cat > build-info.json <<EOF
+          {"releasever":"$RELEASEVER","kernel_track":"$KERNEL_TRACK","kernel_release":"${{ steps.rootfs.outputs.kernel_release }}","kernel_nevra":"${{ steps.rootfs.outputs.kernel_nevra }}"}
+          EOF
+
+      - name: Upload base rootfs image
+        uses: actions/upload-artifact@v7
+        with:
+          name: fedora-nabu-rootfs-base
+          path: ./rootfs-base.img.gz
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload rEFInd update ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: fedora-nabu-refind
+          path: ./fedora-nabu-refind.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: fedora-nabu-build-info
+          path: ./build-info.json
+          if-no-files-found: error
+          retention-days: 90
+
+  build-desktop:
+    name: Build Fedora (${{ matrix.desktop }})
+    runs-on: ubuntu-24.04-arm
+    needs: build-base
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop:
+          - gnome
+          - kde
+          - plasma-mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman e2fsprogs dosfstools pigz
+
+      - name: Download base rootfs image
+        uses: actions/download-artifact@v8
+        with:
+          name: fedora-nabu-rootfs-base
+
+      - name: Unpack and mount base rootfs image
+        run: |
+          pigz -d ./rootfs-base.img.gz
+          mkdir -p rootfs
+          sudo mount -o loop ./rootfs-base.img ./rootfs
+
+      - name: Build desktop rootfs in container
+        env:
+          DESKTOP: ${{ matrix.desktop }}
+          RELEASEVER: ${{ inputs.releasever || '45' }}
+          KERNEL_TRACK: ${{ inputs.kernel_track || '7.4' }}
+          KERNEL_RELEASE: ${{ needs.build-base.outputs.kernel_release }}
+          KERNEL_NEVRA: ${{ needs.build-base.outputs.kernel_nevra }}
+        run: |
+          chmod +x .github/scripts/*.sh
+          sudo podman run --rm -i --privileged \
+            -v "$PWD:/work" \
+            -w /work \
+            -e DESKTOP="$DESKTOP" \
+            -e RELEASEVER="$RELEASEVER" \
+            -e KERNEL_TRACK="$KERNEL_TRACK" \
+            -e KERNEL_RELEASE="$KERNEL_RELEASE" \
+            -e KERNEL_NEVRA="$KERNEL_NEVRA" \
+            "registry.fedoraproject.org/fedora:${RELEASEVER}" \
+            bash /work/.github/scripts/build-desktop-rootfs.sh
+
+      - name: Finalize rootfs and build ESP images
+        run: |
+          sudo umount ./rootfs
+          rmdir ./rootfs
+          sudo e2fsck -f -y ./rootfs-base.img || true
+          sudo resize2fs -M ./rootfs-base.img
+          mkdir -p images
+          sudo mv ./rootfs-base.img ./images/rootfs.img
+          sudo chown "$USER:$USER" ./images/rootfs.img
+
+          truncate -s 270M ./images/esp.img
+          mkfs.fat -F 32 -S 4096 -s 1 -n ESPNABU ./images/esp.img
+          mkdir -p ./esp-mount
+          sudo mount -o loop ./images/esp.img ./esp-mount/
+          sudo mkdir -p ./esp-mount/EFI
+          sudo cp -r ./efi/* ./esp-mount/EFI/
+          sudo umount ./esp-mount
+
+          # Single-boot ESP omits EFI/android so rEFInd does not show a stale Android entry.
+          cp ./images/esp.img ./images/esp-single.img
+          sudo mount -o loop ./images/esp-single.img ./esp-mount/
+          sudo rm -rf ./esp-mount/EFI/android
+          sudo umount ./esp-mount
+          rmdir ./esp-mount
+
+          cp fastboot-script/flash-linux.sh fastboot-script/flash-linux.bat .
+          chmod +x flash-linux.sh
+
+      - name: Upload Fedora installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: fedora-nabu-installer-${{ matrix.desktop }}
+          path: |
+            bin
+            DBKP
+            efi
+            flash-linux.bat
+            flash-linux.sh
+            images
+            installer
+            META-INF
+          retention-days: 90
+          compression-level: 5
+
+  trigger-release:
+    if: ${{ inputs.trigger_release == true }}
+    needs:
+      - build-base
+      - build-desktop
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Trigger create-release workflow
+        run: |
+          gh workflow run "Create Fedora Installer Release" \
+            --repo ${{ github.repository }} \
+            --ref ${{ github.ref_name }} \
+            -f run_id=${{ github.run_id }}

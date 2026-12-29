@@ -1,0 +1,28 @@
+# Build outputs
+*.img
+!DBKP/uefi.img
+!DBKP/empty_vendor_boot.img
+*.zip
+rootfs.img
+esp.img
+pe.img
+ubuntu-base.tar.gz
+rootdir/
+exported-efi/
+release-files/
+tmp-refind/
+images/
+
+# Downloads / temp
+*.deb
+*.xz
+*.gz
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

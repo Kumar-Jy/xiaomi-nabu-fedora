@@ -1,0 +1,260 @@
+name: Create Fedora Installer Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Build run ID (empty = auto-detect latest)"
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      run_id:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y jq curl unzip
+
+      - name: Resolve build run
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${INPUT_RUN_ID:-}"
+          if [ -z "$RUN_ID" ]; then
+            BRANCH_Q=$(jq -rn --arg value "$BRANCH" '$value | @uri')
+            RUN_ID=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${REPO}/actions/workflows/build-rootfs.yml/runs?branch=${BRANCH_Q}&status=success&per_page=1" \
+              | jq -r '.workflow_runs[0].id // empty')
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "Invalid or missing run ID: '$RUN_ID'" >&2; exit 1; }
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Using run ID: $RUN_ID"
+
+      - name: Download build metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p build-info
+          gh run download "$RUN_ID" \
+            --repo "$REPO" \
+            --name fedora-nabu-build-info \
+            --dir build-info
+          info="build-info/build-info.json"
+          releasever=$(jq -r '.releasever // "45"' "$info")
+          kernel_track=$(jq -r '.kernel_track // "7.4"' "$info")
+          kernel_release=$(jq -r '.kernel_release // ""' "$info")
+          echo "RELEASEVER=$releasever" >> "$GITHUB_ENV"
+          echo "KERNEL_TRACK=$kernel_track" >> "$GITHUB_ENV"
+          echo "KERNEL_RELEASE=$kernel_release" >> "$GITHUB_ENV"
+
+      - name: Download installers and mirror to Pixeldrain
+        id: upload
+        env:
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          for desktop in gnome kde plasma-mobile; do
+            artifact="fedora-nabu-installer-${desktop}"
+            zip="release-assets/${artifact}.zip"
+            echo "Downloading ${artifact}.zip..."
+            curl -fL --retry 3 -o "$zip" "https://nightly.link/${REPO}/actions/runs/${RUN_ID}/${artifact}.zip"
+            output_name="${desktop//-/_}_url"
+            url=""
+            if [ -n "${PIXELDRAIN_API_KEY:-}" ]; then
+              echo "Uploading ${artifact}.zip to Pixeldrain..."
+              response=$(curl -fsS -T "$zip" -u ":${PIXELDRAIN_API_KEY}" https://pixeldrain.com/api/file/) || response=""
+              id=$(printf '%s' "$response" | jq -r '.id // empty' 2>/dev/null || true)
+              if [ -n "$id" ]; then
+                url="https://pixeldrain.com/u/${id}"
+              else
+                echo "Warning: Pixeldrain upload failed for ${artifact}.zip" >&2
+              fi
+            fi
+            echo "${output_name}=${url}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Download rEFInd update ZIP
+        uses: actions/download-artifact@v8
+        with:
+          name: fedora-nabu-refind
+          run-id: ${{ steps.resolve.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: refind-artifact
+
+      - name: Prepare base rootfs and rEFInd release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets base-tmp
+
+          refind=$(find refind-artifact -type f | head -n1)
+          [ -n "$refind" ] || { echo "Missing rEFInd ZIP artifact" >&2; exit 1; }
+          mv "$refind" release-assets/fedora-nabu-refind.zip
+          rm -rf refind-artifact
+          unzip -tq release-assets/fedora-nabu-refind.zip
+          entries=$(unzip -Z1 release-assets/fedora-nabu-refind.zip)
+          for file in \
+            META-INF/com/google/android/update-binary \
+            META-INF/com/google/android/updater-script \
+            bin/bcdctl DBKP/DualBootKernelPatcher DBKP/DualBoot.Sm8150.cfg \
+            DBKP/ShellCode.NabuPStore.bin DBKP/magiskboot DBKP/SM8150_EFI.fd \
+            DBKP/uefi.img DBKP/empty_vendor_boot.img \
+            efi/BOOT/bootaa64.efi efi/BOOT/refind.conf; do
+            grep -Fxq "$file" <<< "$entries" || {
+              echo "Missing $file in rEFInd update ZIP" >&2; exit 1;
+            }
+          done
+          if grep -Eq '^(images/|efi/fedora/)' <<< "$entries"; then
+            echo "Unexpected partition image or prebuilt UKI in rEFInd update ZIP" >&2
+            exit 1
+          fi
+
+          gh run download "$RUN_ID" \
+            --repo "$REPO" \
+            --name fedora-nabu-rootfs-base \
+            --dir base-tmp
+          base_img=$(find base-tmp -maxdepth 2 -type f -name 'rootfs-base.img.gz' | head -n1)
+          [ -n "$base_img" ] || { echo "Missing base rootfs image artifact" >&2; exit 1; }
+          mv "$base_img" release-assets/fedora-nabu-rootfs-base.img.gz
+          rm -rf base-tmp
+
+      - name: Build release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          GNOME_PD: ${{ steps.upload.outputs.gnome_url }}
+          KDE_PD: ${{ steps.upload.outputs.kde_url }}
+          PLASMA_MOBILE_PD: ${{ steps.upload.outputs.plasma_mobile_url }}
+        run: |
+          set -euo pipefail
+          BRANCH="${BRANCH:-main}"
+          CREATED=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}" \
+            | jq -r '.created_at // ""')
+          BUILD_DATE=$(date -d "$CREATED" +%d.%m.%Y 2>/dev/null || echo "latest")
+          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
+          NL_BASE="https://nightly.link/${REPO}/actions/runs/${RUN_ID}"
+          GNOME_MIRROR=$([ -n "$GNOME_PD" ] && echo "[🌐 Pixeldrain Mirror]($GNOME_PD)" || echo "Pending")
+          KDE_MIRROR=$([ -n "$KDE_PD" ] && echo "[🌐 Pixeldrain Mirror]($KDE_PD)" || echo "Pending")
+          PLASMA_MOBILE_MIRROR=$([ -n "$PLASMA_MOBILE_PD" ] && echo "[🌐 Pixeldrain Mirror]($PLASMA_MOBILE_PD)" || echo "Pending")
+
+          cat > release-notes.md << BODY
+          # 🚀 Fedora Linux for Xiaomi Pad 5 (nabu)
+
+          > **Build Date:** $BUILD_DATE &nbsp;|&nbsp; **Fedora:** $RELEASEVER &nbsp;|&nbsp; **Kernel:** $KERNEL_RELEASE ($KERNEL_TRACK track)
+
+          - 📖 **[README](https://github.com/$REPO/blob/$BRANCH/README.md)**
+          - 📦 **[Kernel Packages](https://github.com/Kumar-Jy/nabu-pkgs/releases)**
+
+          ---
+
+          ## 📥 Installer Downloads
+
+          | Desktop Edition | Direct Download (nightly.link) | Mirror (Pixeldrain) |
+          | :--- | :--- | :--- |
+          | **GNOME** | [📥 Download GNOME ZIP](${NL_BASE}/fedora-nabu-installer-gnome.zip) | $GNOME_MIRROR |
+          | **KDE Plasma** | [📥 Download KDE ZIP](${NL_BASE}/fedora-nabu-installer-kde.zip) | $KDE_MIRROR |
+          | **Plasma Mobile** | [📥 Download Plasma Mobile ZIP](${NL_BASE}/fedora-nabu-installer-plasma-mobile.zip) | $PLASMA_MOBILE_MIRROR |
+          | **Base Rootfs** | [📥 Download Base ZIP](${NL_BASE}/fedora-nabu-rootfs-base.zip)<br>*(Also in Release Assets)* | — |
+
+          > **Attached Release Assets:** Installer ZIPs under 2 GB,
+          > fedora-nabu-rootfs-base.img.gz, and fedora-nabu-refind.zip.
+
+          ---
+
+          ## 🔑 Login Credentials
+
+          | Account | Username | Password |
+          | :--- | :--- | :--- |
+          | **Default User** | user | 123456 |
+          | **Root (sudo)** | user | 123456 |
+
+          ---
+
+          ## 🛠️ Quick Installation Guide
+
+          ### Single boot (Fastboot)
+
+          Replaces both boot slots and overwrites userdata and cust. Back up your data first.
+
+          1. Extract the installer ZIP for your desktop edition.
+          2. Enter fastboot with Power + Volume Down and connect the tablet to your PC.
+          3. Run bash flash-linux.sh on Linux or flash-linux.bat on Windows.
+
+          ### Keep Android / Windows (Hybrid TWRP)
+
+          Do not run the Fastboot installer. Boot Hybrid TWRP, partition with
+          the TWRP partition command if needed, then flash the installer ZIP in TWRP.
+          BODY
+
+      - name: Update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=()
+          for f in release-assets/*; do
+            [ -f "$f" ] || continue
+            size=$(stat -c%s "$f")
+            if [ "$size" -ge 2147483648 ]; then
+              echo "Warning: $f is >= 2GB ($size bytes), skipping release asset upload."
+            else
+              files+=("$f")
+            fi
+          done
+          [ "${#files[@]}" -gt 0 ] || { echo "No release assets to upload" >&2; exit 1; }
+
+          TITLE="Fedora Linux for Xiaomi Pad 5 ($BUILD_DATE)"
+          if gh release view fedora-nabu --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload fedora-nabu --repo "$REPO" "${files[@]}" --clobber
+
+            declare -A keep=()
+            for f in "${files[@]}"; do
+              keep["$(basename "$f")"]=1
+            done
+            assets=$(gh release view fedora-nabu --repo "$REPO" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              if [ -z "${keep[$asset]:-}" ]; then
+                echo "Removing stale release asset: $asset"
+                gh release delete-asset fedora-nabu "$asset" --repo "$REPO" --yes
+              fi
+            done <<< "$assets"
+
+            gh release edit fedora-nabu \
+              --repo "$REPO" \
+              --title "$TITLE" \
+              --notes-file release-notes.md
+          else
+            gh release create fedora-nabu \
+              --repo "$REPO" \
+              --title "$TITLE" \
+              --notes-file release-notes.md \
+              "${files[@]}"
+          fi

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+COMMAND="${1:-}"
+KERNEL_VERSION="${2:-}"
+
+case "$COMMAND" in
+    add)
+        exec /usr/libexec/nabu/nabu-uki-regenerate "$KERNEL_VERSION"
+        ;;
+esac
+exit 0

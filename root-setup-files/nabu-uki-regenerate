@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rebuild the Fedora UKI for Xiaomi Pad 5 (nabu) using ukify + dracut initramfs.
+KVER="${1:-}"
+if [ -z "$KVER" ]; then
+    KVER=$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n1 || true)
+fi
+[ -n "$KVER" ] || { echo "ERROR: no kernel version found in /lib/modules" >&2; exit 1; }
+
+VMLINUZ="/lib/modules/${KVER}/vmlinuz"
+[ -f "$VMLINUZ" ] || VMLINUZ="/boot/vmlinuz-${KVER}"
+[ -f "$VMLINUZ" ] || { echo "ERROR: vmlinuz not found for ${KVER}" >&2; exit 1; }
+
+INITRD="/boot/initramfs-${KVER}.img"
+# Always regenerate: the kernel package's install-time initramfs predates the
+# nabu dracut drop-ins and would otherwise miss our drivers, firmware, and udev
+# rules.
+dracut --force --kver "$KVER" "$INITRD"
+
+DTB=""
+for candidate in \
+    "/lib/modules/${KVER}/dtb/qcom/sm8150-xiaomi-nabu.dtb" \
+    "/boot/dtb-${KVER}/qcom/sm8150-xiaomi-nabu.dtb" \
+    "/boot/dtbs/${KVER}/qcom/sm8150-xiaomi-nabu.dtb"; do
+    if [ -f "$candidate" ]; then
+        DTB="$candidate"
+        break
+    fi
+done
+[ -n "$DTB" ] || { echo "ERROR: sm8150-xiaomi-nabu.dtb not found for ${KVER}" >&2; exit 1; }
+
+CMDLINE_FILE="/etc/kernel/cmdline"
+if [ ! -f "$CMDLINE_FILE" ]; then
+    mkdir -p /etc/kernel
+    printf 'root=PARTLABEL=linux rw systemd.gpt_auto=no fbcon=rotate:1 fw_devlink=permissive acpi=off mem_sleep_default=s2idle\n' > "$CMDLINE_FILE"
+else
+    if ! grep -q 'mem_sleep_default=' "$CMDLINE_FILE"; then
+        sed -i 's/$/ mem_sleep_default=s2idle/' "$CMDLINE_FILE"
+    fi
+fi
+CMDLINE=$(tr '\n' ' ' < "$CMDLINE_FILE" | sed 's/[[:space:]]\+/ /g; s/ $//')
+
+OUT_DIR="/boot/efi/EFI/fedora"
+mkdir -p "$OUT_DIR"
+OUT_UKI="${OUT_DIR}/fedora-linux-nabu.efi"
+
+# Snapshot previous UKI before overwriting
+if [ -f "$OUT_UKI" ]; then
+    cp -f "$OUT_UKI" "${OUT_DIR}/fedora-linux-nabu-old.efi"
+fi
+
+ukify build \
+    --linux="$VMLINUZ" \
+    --initrd="$INITRD" \
+    --devicetree="$DTB" \
+    --cmdline="$CMDLINE" \
+    --output="$OUT_UKI"
+
+echo "Generated UKI: $OUT_UKI (kernel $KVER)"
