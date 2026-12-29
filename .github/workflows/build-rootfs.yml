@@ -134,6 +134,15 @@ jobs:
           compression-level: 0
           retention-days: 90
 
+      - name: Upload nabu RPM repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: fedora-nabu-rpm-repo
+          path: nabu-rpm-repo/*
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
       - name: Upload build metadata
         uses: actions/upload-artifact@v7
         with:
@@ -169,6 +178,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: fedora-nabu-rootfs-base
+
+      - name: Download nabu RPM repository
+        uses: actions/download-artifact@v8
+        with:
+          name: fedora-nabu-rpm-repo
+          path: nabu-rpm-repo
 
       - name: Unpack and mount base rootfs image
         run: |

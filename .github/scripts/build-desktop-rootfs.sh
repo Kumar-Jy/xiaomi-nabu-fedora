@@ -73,6 +73,7 @@ fi
 dnf install -y --installroot="$ROOTFS" --forcearch=aarch64 \
     --use-host-config \
     --releasever="$RELEASEVER" \
+    --repofrompath="nabu,file:///work/nabu-rpm-repo" \
     --nogpgcheck \
     --setopt=install_weak_deps=False \
     --allowerasing \
