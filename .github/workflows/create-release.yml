@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y jq curl unzip
+        run: sudo apt-get update && sudo apt-get install -y jq curl unzip zip
 
       - name: Resolve build run
         id: resolve
@@ -67,27 +67,33 @@ jobs:
       - name: Download installers and mirror to Pixeldrain
         id: upload
         env:
+          GH_TOKEN: ${{ github.token }}
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
           RUN_ID: ${{ steps.resolve.outputs.run_id }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
+          mkdir -p release-assets artifact-tmp
           for desktop in gnome kde plasma-mobile; do
             artifact="fedora-nabu-installer-${desktop}"
             zip="release-assets/${artifact}.zip"
-            echo "Downloading ${artifact}.zip..."
-            curl -fL --retry 3 -o "$zip" "https://nightly.link/${REPO}/actions/runs/${RUN_ID}/${artifact}.zip"
+            stage="artifact-tmp/${artifact}"
+            rm -rf "$stage"
+            echo "Downloading ${artifact}..."
+            gh run download "$RUN_ID" \
+              --repo "$REPO" \
+              --name "$artifact" \
+              --dir "$stage"
+            (cd "$stage" && zip -q -9 -r "$OLDPWD/$zip" .)
+            rm -rf "$stage"
             output_name="${desktop//-/_}_url"
             url=""
             if [ -n "${PIXELDRAIN_API_KEY:-}" ]; then
               echo "Uploading ${artifact}.zip to Pixeldrain..."
-              response=$(curl -fsS -T "$zip" -u ":${PIXELDRAIN_API_KEY}" https://pixeldrain.com/api/file/) || response=""
+              response=$(curl -fsS -T "$zip" -u ":${PIXELDRAIN_API_KEY}" https://pixeldrain.com/api/file/ 2>/dev/null) || response=""
               id=$(printf '%s' "$response" | jq -r '.id // empty' 2>/dev/null || true)
               if [ -n "$id" ]; then
                 url="https://pixeldrain.com/u/${id}"
-              else
-                echo "Warning: Pixeldrain upload failed for ${artifact}.zip" >&2
               fi
             fi
             echo "${output_name}=${url}" >> "$GITHUB_OUTPUT"
