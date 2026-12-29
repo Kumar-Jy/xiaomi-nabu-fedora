@@ -8,8 +8,20 @@ ROOTFS=/work/rootfs
 DESKTOP="${DESKTOP:?DESKTOP is required}"
 RELEASEVER="${RELEASEVER:?RELEASEVER is required}"
 KERNEL_TRACK="${KERNEL_TRACK:?KERNEL_TRACK is required}"
+KERNEL_CHANNEL="${KERNEL_CHANNEL:?KERNEL_CHANNEL is required}"
 KERNEL_RELEASE="${KERNEL_RELEASE:?KERNEL_RELEASE is required}"
 KERNEL_NEVRA="${KERNEL_NEVRA:?KERNEL_NEVRA is required}"
+
+case "$KERNEL_CHANNEL" in
+    stable) EXPECTED_TRACK=7.4 ;;
+    lts) EXPECTED_TRACK=7.3 ;;
+    *) echo "ERROR: unknown KERNEL_CHANNEL '$KERNEL_CHANNEL'" >&2; exit 1 ;;
+esac
+[ "$KERNEL_TRACK" = "$EXPECTED_TRACK" ] || {
+    echo "ERROR: KERNEL_CHANNEL '$KERNEL_CHANNEL' does not match KERNEL_TRACK '$KERNEL_TRACK' (expected $EXPECTED_TRACK)" >&2
+    exit 1
+}
+NABU_REPO_URL="https://kumar-jy.github.io/nabu-pkgs/${KERNEL_CHANNEL}/"
 
 cleanup() {
     umount -lf "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" 2>/dev/null || true
@@ -70,10 +82,15 @@ else
     exit 1
 fi
 
+DNF_REPO_ARGS=()
+if [ "$DESKTOP" = "kde" ] || [ "$DESKTOP" = "plasma-mobile" ]; then
+    DNF_REPO_ARGS+=(--repofrompath="nabu,${NABU_REPO_URL}")
+fi
+
 dnf install -y --installroot="$ROOTFS" --forcearch=aarch64 \
     --use-host-config \
     --releasever="$RELEASEVER" \
-    --repofrompath="nabu,file:///work/nabu-rpm-repo" \
+    "${DNF_REPO_ARGS[@]}" \
     --nogpgcheck \
     --setopt=install_weak_deps=False \
     --allowerasing \

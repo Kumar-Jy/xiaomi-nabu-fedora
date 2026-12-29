@@ -78,22 +78,30 @@ fastboot reboot
 
 ## Kernel Tracks
 
-- `7.4` default: `fedora-7.4` release, kernel `7.4.0-krjy`.
-- `7.3` opt-in: `fedora` release, kernel `7.3.11-krjy`. Keep tracks separate.
+- `stable` (default, workflow input `7.4`): kernel `7.4.0-krjy`.
+- `lts` (fallback, workflow input `7.3`): kernel `7.3.11-krjy`.
+
+Each image includes `/etc/yum.repos.d/nabu.repo` for its channel. Enable only one
+channel because track packages share names.
 
 ## Kernel Updates
 
-Add `/etc/yum.repos.d/nabu-7.4.repo`:
+The included `/etc/yum.repos.d/nabu.repo` points to the matching DNF channel:
+
+- `stable`: `https://kumar-jy.github.io/nabu-pkgs/stable/`
+- `lts`: `https://kumar-jy.github.io/nabu-pkgs/lts/`
+
+For example, the `stable` repository file is:
 
 ```ini
-[nabu-7.4]
-name=Xiaomi Pad 5 (nabu) Fedora Repository
-baseurl=https://github.com/Kumar-Jy/nabu-pkgs/releases/download/fedora-7.4/
+[nabu]
+name=Xiaomi Pad 5 (nabu) Fedora stable Repository
+baseurl=https://kumar-jy.github.io/nabu-pkgs/stable/
 enabled=1
 gpgcheck=0
 ```
 
-Then update:
+To switch channels, change `name` and `baseurl` to the other channel, then update:
 
 ```bash
 sudo dnf makecache
@@ -101,9 +109,7 @@ sudo dnf upgrade
 sudo reboot
 ```
 
-For 7.3, create `nabu.repo` with `[nabu]` and
-`baseurl=https://github.com/Kumar-Jy/nabu-pkgs/releases/download/fedora/`,
-and disable `[nabu-7.4]`. Kernel updates regenerate the UKI automatically.
+Kernel updates regenerate the UKI automatically.
 
 ## Credits
 

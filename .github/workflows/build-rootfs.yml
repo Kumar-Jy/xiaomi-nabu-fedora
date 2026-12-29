@@ -14,7 +14,7 @@ on:
       kernel_track:
         type: choice
         default: "7.4"
-        description: "nabu-pkgs kernel track / release to build (7.4 default)"
+        description: "nabu-pkgs kernel track / DNF channel (7.4 = stable default, 7.3 = lts)"
         options:
           - "7.4"
           - "7.3"
@@ -29,6 +29,7 @@ jobs:
     outputs:
       kernel_release: ${{ steps.rootfs.outputs.kernel_release }}
       kernel_nevra: ${{ steps.rootfs.outputs.kernel_nevra }}
+      kernel_channel: ${{ steps.channel.outputs.channel }}
     env:
       RELEASEVER: ${{ inputs.releasever || '45' }}
       KERNEL_TRACK: ${{ inputs.kernel_track || '7.4' }}
@@ -41,16 +42,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y podman e2fsprogs dosfstools curl unzip zip p7zip-full pigz
 
+      - name: Resolve kernel channel
+        id: channel
+        run: |
+          case "$KERNEL_TRACK" in
+            7.4) CHANNEL=stable; REPO_TAG=fedora-7.4 ;;
+            7.3) CHANNEL=lts; REPO_TAG=fedora ;;
+            *) echo "ERROR: unknown kernel_track '$KERNEL_TRACK'" >&2; exit 1 ;;
+          esac
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "repo_tag=$REPO_TAG" >> "$GITHUB_OUTPUT"
+
       - name: Download nabu-pkgs Fedora RPMs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_TAG: ${{ steps.channel.outputs.repo_tag }}
+          KERNEL_CHANNEL: ${{ steps.channel.outputs.channel }}
         run: |
-          case "$KERNEL_TRACK" in
-            7.3) REPO_TAG="fedora" ;;
-            7.4) REPO_TAG="fedora-7.4" ;;
-            *) echo "ERROR: unknown kernel_track '$KERNEL_TRACK'" >&2; exit 1 ;;
-          esac
-          echo "==> Downloading nabu-pkgs release '$REPO_TAG' (kernel track $KERNEL_TRACK)"
+          echo "==> Downloading nabu-pkgs release '$REPO_TAG' (kernel track $KERNEL_TRACK, channel $KERNEL_CHANNEL)"
           mkdir -p nabu-rpm-repo
           gh release download "$REPO_TAG" \
             --repo Kumar-Jy/nabu-pkgs \
@@ -64,6 +73,8 @@ jobs:
 
       - name: Build base rootfs in container
         id: rootfs
+        env:
+          KERNEL_CHANNEL: ${{ steps.channel.outputs.channel }}
         run: |
           mkdir -p rootfs
           chmod +x .github/scripts/*.sh root-setup-files/nabu-uki-regenerate root-setup-files/90-nabu-uki.install
@@ -72,6 +83,7 @@ jobs:
             -w /work \
             -e RELEASEVER="$RELEASEVER" \
             -e KERNEL_TRACK="$KERNEL_TRACK" \
+            -e KERNEL_CHANNEL="$KERNEL_CHANNEL" \
             "registry.fedoraproject.org/fedora:${RELEASEVER}" \
             bash /work/.github/scripts/build-base-rootfs.sh
           cat kernel-info.out >> "$GITHUB_OUTPUT"
@@ -134,15 +146,6 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-      - name: Upload nabu RPM repository
-        uses: actions/upload-artifact@v7
-        with:
-          name: fedora-nabu-rpm-repo
-          path: nabu-rpm-repo/*
-          if-no-files-found: error
-          retention-days: 90
-          compression-level: 0
-
       - name: Upload build metadata
         uses: actions/upload-artifact@v7
         with:
@@ -179,12 +182,6 @@ jobs:
         with:
           name: fedora-nabu-rootfs-base
 
-      - name: Download nabu RPM repository
-        uses: actions/download-artifact@v8
-        with:
-          name: fedora-nabu-rpm-repo
-          path: nabu-rpm-repo
-
       - name: Unpack and mount base rootfs image
         run: |
           pigz -d ./rootfs-base.img.gz
@@ -196,6 +193,7 @@ jobs:
           DESKTOP: ${{ matrix.desktop }}
           RELEASEVER: ${{ inputs.releasever || '45' }}
           KERNEL_TRACK: ${{ inputs.kernel_track || '7.4' }}
+          KERNEL_CHANNEL: ${{ needs.build-base.outputs.kernel_channel }}
           KERNEL_RELEASE: ${{ needs.build-base.outputs.kernel_release }}
           KERNEL_NEVRA: ${{ needs.build-base.outputs.kernel_nevra }}
         run: |
@@ -206,6 +204,7 @@ jobs:
             -e DESKTOP="$DESKTOP" \
             -e RELEASEVER="$RELEASEVER" \
             -e KERNEL_TRACK="$KERNEL_TRACK" \
+            -e KERNEL_CHANNEL="$KERNEL_CHANNEL" \
             -e KERNEL_RELEASE="$KERNEL_RELEASE" \
             -e KERNEL_NEVRA="$KERNEL_NEVRA" \
             "registry.fedoraproject.org/fedora:${RELEASEVER}" \

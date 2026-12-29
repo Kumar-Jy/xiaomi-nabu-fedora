@@ -6,6 +6,18 @@ set -euo pipefail
 ROOTFS=/work/rootfs
 RELEASEVER="${RELEASEVER:?RELEASEVER is required}"
 KERNEL_TRACK="${KERNEL_TRACK:?KERNEL_TRACK is required}"
+KERNEL_CHANNEL="${KERNEL_CHANNEL:?KERNEL_CHANNEL is required}"
+
+case "$KERNEL_CHANNEL" in
+    stable) EXPECTED_TRACK=7.4 ;;
+    lts) EXPECTED_TRACK=7.3 ;;
+    *) echo "ERROR: unknown KERNEL_CHANNEL '$KERNEL_CHANNEL'" >&2; exit 1 ;;
+esac
+[ "$KERNEL_TRACK" = "$EXPECTED_TRACK" ] || {
+    echo "ERROR: KERNEL_CHANNEL '$KERNEL_CHANNEL' does not match KERNEL_TRACK '$KERNEL_TRACK' (expected $EXPECTED_TRACK)" >&2
+    exit 1
+}
+NABU_REPO_URL="https://kumar-jy.github.io/nabu-pkgs/${KERNEL_CHANNEL}/"
 
 cleanup() {
     umount -lf "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" 2>/dev/null || true
@@ -150,6 +162,16 @@ install -Dm644 /work/root-setup-files/ov8856.yaml "$ROOTFS/usr/share/libcamera/i
 install -Dm644 /work/root-setup-files/mpv.conf "$ROOTFS/etc/skel/.config/mpv/mpv.conf"
 install -Dm644 /work/root-setup-files/vlcrc "$ROOTFS/etc/skel/.config/vlc/vlcrc"
 
+install -d -m 755 "$ROOTFS/etc/yum.repos.d"
+cat > "$ROOTFS/etc/yum.repos.d/nabu.repo" <<EOF
+[nabu]
+name=Xiaomi Pad 5 (nabu) Fedora ${KERNEL_CHANNEL} Repository
+baseurl=${NABU_REPO_URL}
+enabled=1
+gpgcheck=0
+EOF
+chmod 644 "$ROOTFS/etc/yum.repos.d/nabu.repo"
+
 [ ! -e "$ROOTFS/etc/systemd/system/hexagonrpcd.service.d/nabu-slpi.conf" ] || {
     echo "ERROR: /etc hexagonrpcd drop-in would shadow the packaged nabu-slpi.conf" >&2; exit 1;
 }
@@ -160,6 +182,16 @@ for f in \
     "$ROOTFS/etc/systemd/system/hexagonrpcd.service.d/10-nabu-persist.conf"; do
     [ -f "$f" ] || { echo "ERROR: missing root setup file: $f" >&2; exit 1; }
 done
+NABU_REPO_FILE="$ROOTFS/etc/yum.repos.d/nabu.repo"
+[ -f "$NABU_REPO_FILE" ] || { echo "ERROR: missing nabu repo file: $NABU_REPO_FILE" >&2; exit 1; }
+grep -Fxq "name=Xiaomi Pad 5 (nabu) Fedora ${KERNEL_CHANNEL} Repository" "$NABU_REPO_FILE" || {
+    echo "ERROR: nabu repo name does not match channel $KERNEL_CHANNEL" >&2; exit 1;
+}
+grep -Fxq "baseurl=${NABU_REPO_URL}" "$NABU_REPO_FILE" || {
+    echo "ERROR: nabu repo baseurl does not match $NABU_REPO_URL" >&2; exit 1;
+}
+grep -Fxq 'enabled=1' "$NABU_REPO_FILE" || { echo "ERROR: nabu repo is not enabled" >&2; exit 1; }
+grep -Fxq 'gpgcheck=0' "$NABU_REPO_FILE" || { echo "ERROR: nabu repo gpgcheck is not 0" >&2; exit 1; }
 
 rtkit_override="$ROOTFS/etc/systemd/system/rtkit-daemon.service.d/override.conf"
 [ -f "$rtkit_override" ] || { echo "ERROR: missing packaged rtkit override: $rtkit_override" >&2; exit 1; }
