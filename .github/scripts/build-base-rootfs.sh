@@ -47,7 +47,7 @@ BASE_PACKAGES=(
     flatpak firefox
     sudo e2fsprogs dosfstools ntfs-3g parted psmisc zram-generator-defaults
     bash-completion nano less curl tar gzip xz bzip2 unzip zip 7zip htop
-    NetworkManager NetworkManager-wifi NetworkManager-bluetooth
+    NetworkManager NetworkManager-wifi NetworkManager-bluetooth atheros-firmware
     iw upower tuned-ppd chrony glibc-langpack-en tzdata
     vulkan-loader gstreamer1-plugins-base gstreamer1-plugins-good
     gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free
@@ -121,7 +121,7 @@ fi
 if chroot "$ROOTFS" rpm -q nabu-gstreamer-plugin-libcamera-compat >/dev/null 2>&1; then
     echo "ERROR: legacy gstreamer1-plugin-libcamera compatibility package is installed" >&2; exit 1;
 fi
-for pkg in libssc iio-sensor-proxy hexagonrpcd xiaomi-nabu-firmware xiaomi-nabu-alsa \
+for pkg in atheros-firmware libssc iio-sensor-proxy hexagonrpcd xiaomi-nabu-firmware xiaomi-nabu-alsa \
            camera-studio camera-bridge v4l2loopback libcamera-gstreamer libcamera-ipa \
            pipewire-plugin-libcamera pipewire-gstreamer iris-vaapi \
            libcanberra-backend-pulse libcamera-tools \
@@ -140,6 +140,8 @@ done
     echo "ERROR: systemd-pam pam_systemd.so module is missing" >&2; exit 1;
 }
 for dir in \
+    "$ROOTFS/lib/firmware/ath10k/WCN3990/hw1.0" \
+    "$ROOTFS/lib/firmware/qca" \
     "$ROOTFS/usr/share/qcom/sm8150/xiaomi/nabu/sensors" \
     "$ROOTFS/usr/share/qcom/sm8150/xiaomi/nabu/socinfo" \
     "$ROOTFS/lib/firmware/hexagonfs/sensors" \
