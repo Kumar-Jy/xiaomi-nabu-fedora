@@ -46,14 +46,17 @@ if [ "$DESKTOP" = "kde" ]; then
     DESKTOP_PACKAGES=(
         kcm-plasmalogin plasma-desktop plasma-login-manager
         plasma-setup plasma-workspace kwin plasma-keyboard
-        kscreen kscreenlocker plasma-breeze breeze-icon-theme aurorae
+        kscreen kscreenlocker plasma-breeze breeze-icon-theme breeze-gtk aurorae
         kde-settings kde-settings-plasmalogin kde-settings-pulseaudio
         kde-gtk-config polkit-kde
-        plasma-nm plasma-pa bluedevil plasma-systemmonitor
+        plasma-nm plasma-pa bluedevil plasma-systemmonitor powerdevil
+        plasma-browser-integration kinfocenter kwalletmanager5 pam-kwallet
         plasma-discover plasma-discover-notifier
         plasma-discover-flatpak plasma-discover-packagekit
         plasma-discover-offline-updates flatpak flatpak-kcm
-        konsole dolphin ark kwrite spectacle
+        konsole dolphin ark kwrite kate spectacle gwenview okular kcalc
+        kde-connect kdeplasma-addons kdegraphics-thumbnailers
+        qt6-qtimageformats qt6-qtsvg kio-extras kio-fuse xdg-user-dirs
         xdg-desktop-portal xdg-desktop-portal-kde
     )
     DESKTOP_PACKAGES+=(plasma-keyboard-full-layout)
@@ -64,12 +67,14 @@ elif [ "$DESKTOP" = "plasma-mobile" ]; then
         plasma-workspace kwin plasma-keyboard
         kscreen plasma-breeze breeze-icon-theme
         kde-settings kde-settings-pulseaudio
-        plasma-nm plasma-pa bluedevil
+        plasma-nm plasma-pa bluedevil powerdevil kio-extras kio-fuse
         plasma-discover plasma-discover-notifier
         plasma-discover-flatpak plasma-discover-packagekit
         plasma-discover-offline-updates flatpak flatpak-kcm
         xdg-desktop-portal xdg-desktop-portal-kde polkit-kde
         angelfish qmlkonsole plasma-camera kclock koko
+        dolphin konsole okular kalk krecorder
+        qt6-qtimageformats qt6-qtsvg xdg-user-dirs
     )
     DESKTOP_PACKAGES+=(plasma-keyboard-full-layout)
 elif [ "$DESKTOP" = "gnome" ]; then
@@ -79,6 +84,9 @@ elif [ "$DESKTOP" = "gnome" ]; then
         gnome-keyring gnome-keyring-pam gnome-backgrounds
         gnome-shell-extension-background-logo
         gnome-software gnome-software-fedora-langpacks flatpak
+        evolution-data-server loupe evince gnome-calculator
+        gnome-system-monitor gnome-disk-utility gnome-tweaks file-roller
+        gvfs-mtp gvfs-smb gvfs-fuse xdg-user-dirs
         dconf polkit nautilus ptyxis gnome-text-editor
         xdg-desktop-portal xdg-desktop-portal-gnome
         xdg-desktop-portal-gtk
@@ -99,7 +107,6 @@ dnf install -y --installroot="$ROOTFS" --forcearch=aarch64 \
     --releasever="$RELEASEVER" \
     "${DNF_REPO_ARGS[@]}" \
     --nogpgcheck \
-    --setopt=install_weak_deps=False \
     --allowerasing \
     --exclude=kernel-core \
     --exclude=dracut-config-rescue \

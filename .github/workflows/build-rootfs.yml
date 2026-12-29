@@ -40,7 +40,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman e2fsprogs dosfstools curl unzip zip p7zip-full pigz
+          sudo apt-get install -y podman e2fsprogs dosfstools curl wget unzip zip p7zip-full pigz
 
       - name: Resolve kernel channel
         id: channel
@@ -97,6 +97,11 @@ jobs:
           pigz -1 -c ./rootfs-base.img > ./rootfs-base.img.gz
           rm -f ./rootfs-base.img
 
+      - name: Download WinPE image
+        run: |
+          wget -qO ./installer/pe.img "https://github.com/WOAFlasher/WinInstaller/releases/download/WinPE/WinPE23H2.img"
+          test -s ./installer/pe.img
+
       - name: Build rEFInd update ZIP
         run: |
           set -euo pipefail
@@ -112,6 +117,7 @@ jobs:
             bin/bcdctl DBKP/DualBootKernelPatcher DBKP/DualBoot.Sm8150.cfg \
             DBKP/ShellCode.NabuPStore.bin DBKP/magiskboot DBKP/SM8150_EFI.fd \
             DBKP/uefi.img DBKP/empty_vendor_boot.img \
+            installer/install.bat installer/pe.img installer/sta.exe \
             efi/BOOT/bootaa64.efi efi/BOOT/refind.conf; do
             test -s "$file" && grep -Fxq "$file" <<< "$entries" || {
               echo "Missing $file in rEFInd update ZIP" >&2; exit 1;
@@ -175,7 +181,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman e2fsprogs dosfstools pigz
+          sudo apt-get install -y podman e2fsprogs dosfstools wget pigz dash
 
       - name: Download base rootfs image
         uses: actions/download-artifact@v8
@@ -185,6 +191,8 @@ jobs:
       - name: Unpack and mount base rootfs image
         run: |
           pigz -d ./rootfs-base.img.gz
+          e2fsck -f -y ./rootfs-base.img || true
+          resize2fs ./rootfs-base.img 20G
           mkdir -p rootfs
           sudo mount -o loop ./rootfs-base.img ./rootfs
 
@@ -237,6 +245,26 @@ jobs:
 
           cp fastboot-script/flash-linux.sh fastboot-script/flash-linux.bat .
           chmod +x flash-linux.sh
+
+          wget -qO ./installer/pe.img "https://github.com/WOAFlasher/WinInstaller/releases/download/WinPE/WinPE23H2.img"
+          test -s ./installer/pe.img
+
+          chmod 755 META-INF/com/google/android/update-binary
+          dash -n META-INF/com/google/android/update-binary
+          for file in \
+            META-INF/com/google/android/update-binary \
+            META-INF/com/google/android/updater-script \
+            bin/7zzs bin/bcdctl bin/mke2fs bin/mkfs_fat \
+            DBKP/DualBootKernelPatcher DBKP/DualBoot.Sm8150.cfg \
+            DBKP/ShellCode.NabuPStore.bin DBKP/magiskboot DBKP/SM8150_EFI.fd \
+            DBKP/uefi.img DBKP/empty_vendor_boot.img \
+            installer/install.bat installer/pe.img installer/sta.exe \
+            efi/BOOT/bootaa64.efi efi/BOOT/refind.conf \
+            efi/fedora/fedora-linux-nabu.efi \
+            images/rootfs.img images/esp.img images/esp-single.img \
+            flash-linux.sh flash-linux.bat; do
+            test -s "$file" || { echo "ERROR: missing $file in installer payload" >&2; exit 1; }
+          done
 
       - name: Upload Fedora installer artifact
         uses: actions/upload-artifact@v7

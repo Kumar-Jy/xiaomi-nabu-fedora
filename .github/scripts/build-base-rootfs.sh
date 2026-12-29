@@ -45,6 +45,12 @@ BASE_PACKAGES=(
     dejavu-sans-fonts
     fedora-flathub-remote fedora-appstream-metadata
     flatpak firefox
+    sudo e2fsprogs dosfstools ntfs-3g parted psmisc zram-generator-defaults
+    bash-completion nano less curl tar gzip xz bzip2 unzip zip 7zip htop
+    NetworkManager NetworkManager-wifi NetworkManager-bluetooth
+    iw upower tuned-ppd chrony glibc-langpack-en tzdata
+    vulkan-loader gstreamer1-plugins-base gstreamer1-plugins-good
+    gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free
 )
 
 # Pin the exact nabu kernel from the local RPM repository. Fedora updates can
@@ -96,6 +102,7 @@ dnf install -y --installroot="$ROOTFS" --forcearch=aarch64 \
     systemd-ukify systemd-boot-unsigned dracut binutils \
     dbus-daemon dbus-tools systemd-pam \
     NetworkManager-wifi pipewire pipewire-pulseaudio pipewire-alsa wireplumber alsa-utils \
+    pipewire-jack-audio-connection-kit pipewire-utils alsa-ucm rtkit \
     mesa-dri-drivers mesa-vulkan-drivers bluez qrtr i2c-tools usbutils pciutils \
     "$KERNEL_NEVRA" "$KERNEL_HEADERS_NEVRA" "$KERNEL_DEVEL_NEVRA" \
     xiaomi-nabu-firmware xiaomi-nabu-alsa \
@@ -230,10 +237,11 @@ for f in "$ROOTFS/home/user/.config/mpv/mpv.conf" \
     [ -f "$f" ] || { echo "ERROR: user skeleton file was not seeded: $f" >&2; exit 1; }
 done
 
-chroot "$ROOTFS" systemctl --root=/ enable NetworkManager.service nabu-dsp-boot.service \
-    nabu-tablet-mode.service \
+chroot "$ROOTFS" systemctl --root=/ enable NetworkManager.service bluetooth.service \
+    chronyd.service nabu-dsp-boot.service nabu-tablet-mode.service \
     tqftpserv.service rmtfs.service \
     hexagonrpcd.service hexagonrpcd-suspend.service hexagonrpcd-resume.service
+chroot "$ROOTFS" systemctl --root=/ enable tuned-ppd.service || true
 chroot "$ROOTFS" systemctl --root=/ mask pd-mapper.service
 chroot "$ROOTFS" systemctl --root=/ --global enable nabu-autobrightness.service
 chroot "$ROOTFS" install -d -o user -g user -m 755 \
