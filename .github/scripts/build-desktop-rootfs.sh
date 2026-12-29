@@ -23,6 +23,13 @@ esac
 }
 NABU_REPO_URL="https://kumar-jy.github.io/nabu-pkgs/${KERNEL_CHANNEL}/"
 
+files_equal() {
+    local a b
+    IFS= read -r -d '' a < "$1" || true
+    IFS= read -r -d '' b < "$2" || true
+    [ "$a" = "$b" ]
+}
+
 cleanup() {
     umount -lf "$ROOTFS/dev/pts" "$ROOTFS/dev" "$ROOTFS/sys" "$ROOTFS/proc" 2>/dev/null || true
 }
@@ -173,7 +180,7 @@ elif [ "$DESKTOP" = "kde" ] || [ "$DESKTOP" = "plasma-mobile" ]; then
         "$ROOTFS/etc/skel/.config/kwinoutputconfig.json" \
         "$ROOTFS/var/lib/plasmalogin/.config/kwinoutputconfig.json"; do
         [ -f "$f" ] || { echo "ERROR: KDE display config was not seeded: $f" >&2; exit 1; }
-        cmp -s "$f" /work/root-setup-files/kwinoutputconfig.json || {
+        files_equal "$f" /work/root-setup-files/kwinoutputconfig.json || {
             echo "ERROR: KDE display config differs from source: $f" >&2; exit 1;
         }
     done
@@ -181,7 +188,7 @@ elif [ "$DESKTOP" = "kde" ] || [ "$DESKTOP" = "plasma-mobile" ]; then
         [ -f "$ROOTFS/etc/skel/.config/$f" ] || {
             echo "ERROR: KDE keyboard config was not seeded: $f" >&2; exit 1;
         }
-        cmp -s "$ROOTFS/etc/skel/.config/$f" "/work/root-setup-files/$f" || {
+        files_equal "$ROOTFS/etc/skel/.config/$f" "/work/root-setup-files/$f" || {
             echo "ERROR: KDE keyboard config differs from source: $f" >&2; exit 1;
         }
     done
@@ -226,12 +233,12 @@ if [ "$DESKTOP" = "kde" ] || [ "$DESKTOP" = "plasma-mobile" ]; then
     [ -f "$ROOTFS/home/user/.config/kwinoutputconfig.json" ] || {
         echo "ERROR: user kwinoutputconfig.json was not seeded" >&2; exit 1;
     }
-    cmp -s "$ROOTFS/home/user/.config/kwinoutputconfig.json" \
+    files_equal "$ROOTFS/home/user/.config/kwinoutputconfig.json" \
         /work/root-setup-files/kwinoutputconfig.json || {
         echo "ERROR: user kwinoutputconfig.json differs from source" >&2; exit 1;
     }
     for f in kwinrc plasmakeyboardrc; do
-        cmp -s "$ROOTFS/home/user/.config/$f" "/work/root-setup-files/$f" || {
+        files_equal "$ROOTFS/home/user/.config/$f" "/work/root-setup-files/$f" || {
             echo "ERROR: user $f differs from source" >&2; exit 1;
         }
     done
