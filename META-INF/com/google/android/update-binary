@@ -1,268 +1,248 @@
 #!/sbin/sh
-# Full-fledged Linux installer for NABU by kumar_jy
-OUTFD=/proc/self/fd/$2;
-ZIPFILE="$3";
+# Nabu Fedora installer and standalone kernel/rEFInd updater by kumar_jy
+OUTFD=/proc/self/fd/$2
+ZIPFILE="$3"
+
+BOOTMODE=false
+ps | grep -q '[z]ygote' || ps -A 2>/dev/null | grep -q '[z]ygote' && BOOTMODE=true
 
 ui_print() {
   if $BOOTMODE; then
-    echo "$1";
+    echo "$1"
   else
-    echo -e "ui_print $1\nui_print" >> $OUTFD;
-  fi;
-}
-abort() { ui_print " "; ui_print "$1"; umount -lf "$esp_part" "$win_part" 2>/dev/null; exit 1; }
-
-# detect Magisk app/booted flashing
-BOOTMODE=false;
-ps | grep zygote | grep -v grep >/dev/null && BOOTMODE=true;
-$BOOTMODE || ps -A 2>/dev/null | grep zygote | grep -v grep >/dev/null && BOOTMODE=true;
-
-# /dev/tmp is safe for both booted and recovery installs
-tmp=/dev/tmp/install;
-rm -rf "$tmp";
-mkdir -p "$tmp";
-
-# set variables for the installation
-boot_part=/dev/block/bootdevice/by-name/boot;
-slot=$(getprop ro.boot.slot_suffix);
-part=/dev/block/by-name;
-esp_part=$part/esp;
-win_part=$part/win;
-linux_part=$part/linux;
-cust_part=$part/cust;
-vendor_boot_part=$part/vendor_boot;
-zext="$tmp/bin/7zzs";
-mke2fs="$tmp/bin/mke2fs";
-mkfs_fat="$tmp/bin/mkfs_fat";
-bcdctl="$tmp/bin/bcdctl";
-BCD="$tmp/esp/EFI/Microsoft/Boot/BCD";
-dbkp_dir="$tmp/DBKP";
-efi_dir="$tmp/efi";
-win_installer="$tmp/win/installer";
-uefi_img="$dbkp_dir/uefi.img";
-empty_vendor_boot_img="$dbkp_dir/empty_vendor_boot.img";
-stockboot_img="$dbkp_dir/stockboot.img";
-
-case "$slot" in
-  _a|_b) ;;
-  *) abort "Cannot determine active slot!" ;;
-esac;
-[ -b "$vendor_boot_part$slot" ] || abort "Missing vendor_boot$slot partition!";
-
-verify_boot() {
-  ui_print "Verifying current boot partition...";
-  size=$($tool verify "$target$slot" 2>&1 | grep "KERNEL_SZ" | awk -F'[][]' '{print $2}');
-  if [ -n "$size" ] && [ "$size" -lt 5000000 ]; then
-    abort "Active slot has UEFI boot image! Flash Android boot image then flash this zip again.";
-  else
-    ui_print "Active slot has Android boot image";
-  fi;
+    printf 'ui_print %s\nui_print\n' "$1" >> "$OUTFD"
+  fi
 }
 
-unzip -o "$ZIPFILE" "bin/*" -d "$tmp" || abort "Failed to extract bin";
-chmod -R 0777 "$tmp";
+step=0
+heading() {
+  step=$((step + 1))
+  ui_print "----------------------------------------"
+  ui_print "[$step] $1"
+}
 
-ui_print "---------------------------------------------";
-ui_print "              Linux installation             ";
-ui_print "---------------------------------------------";
-ui_print " ";
-unzip -l "$ZIPFILE" | grep -q "DBKP/empty_vendor_boot.img" || abort "Missing empty_vendor_boot.img in ZIP!";
-# Check if rootfs.img exists inside the ZIP file before proceeding
-if unzip -l "$ZIPFILE" | grep -q "images/rootfs.img"; then
-  ui_print "Checking linux partition device: $linux_part";
-  if [ ! -e "$linux_part" ]; then
-    abort "Linux partition device not found: $linux_part";
-  fi;
-  
-  if mount | grep -q " $linux_part "; then
-    ui_print "Linux partition $linux_part is mounted, unmounting...";
-    umount -lf "$linux_part" || abort "Failed to unmount linux partition $linux_part";
-  fi;
-  
-  blockdev --setrw "$linux_part";
-  ui_print "Flashing Linux image";
+abort() { ui_print "Error: $1"; exit 1; }
 
-  $zext e -so "$ZIPFILE" "images/rootfs.img" > "$linux_part" 2> "$tmp/7z.err" || abort "Failed to dump rootfs image";
+part=/dev/block/by-name
+linux_part=$part/linux
+esp_part=$part/esp
+single_boot=false
+created_dev_fd=false
+pkg_dir=
+
+mkdir -p /dev/tmp || abort "Cannot create /dev/tmp"
+tmp=$(mktemp -d /dev/tmp/nabu.XXXXXX) || abort "Cannot create installer workspace"
+root=$tmp/linux
+esp=$tmp/esp
+win=$tmp/win
+dbkp=$tmp/DBKP
+
+cleanup() {
+  [ -z "$pkg_dir" ] || rm -rf "$pkg_dir"
+  if $created_dev_fd; then rm -f "$root/dev/fd"; fi
+  sync
+  for dir in "$esp" "$win" "$root/dev/pts" "$root/dev" "$root/sys" "$root/proc" "$root"; do
+    umount "$dir" 2>/dev/null || true
+  done
+  grep -q " $tmp/" /proc/mounts
+  [ "$?" = 1 ] && rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+check_multiboot() {
+  [ -b "$linux_part" ] && [ -b "$esp_part" ] || abort "Missing linux or esp partition"
+  slot=$(getprop ro.boot.slot_suffix)
+  case "$slot" in _a|_b) ;; *) abort "Cannot determine active slot" ;; esac
+  boot=/dev/block/bootdevice/by-name/boot$slot
+  [ -b "$boot" ] && [ -b "$part/vendor_boot$slot" ] || abort "Missing Android boot partitions"
+}
+
+heading "Prepare Nabu Fedora installer"
+unzip -oq "$ZIPFILE" 'bin/*' -d "$tmp" || abort "Cannot extract tools"
+unzip -oq "$ZIPFILE" 'efi/*' -d "$tmp" || abort "Cannot extract EFI files"
+chmod 755 "$tmp"/bin/*
+
+if unzip -l "$ZIPFILE" | grep -qE '[[:space:]]images/rootfs\.img$'; then
+  check_multiboot
+  heading "Install Fedora Linux"
+  ui_print "Flashing $linux_part..."
+  umount "$linux_part" 2>/dev/null || true
+  blockdev --setrw "$linux_part" || abort "Cannot write Linux partition"
+  "$tmp/bin/7zzs" e -so "$ZIPFILE" images/rootfs.img > "$linux_part" || abort "Cannot flash rootfs"
   if command -v resize2fs >/dev/null 2>&1; then
     resize2fs -f "$linux_part" >/dev/null 2>&1 || true
-  fi;
-
-  ui_print " ";
-  ui_print "Done flashing rootfs!";
+  fi
+  if unzip -l "$ZIPFILE" | grep -qE '[[:space:]]images/boot\.img$'; then
+    ui_print "Flashing boot.img to cust..."
+    unzip -oq "$ZIPFILE" images/boot.img -d "$tmp" || abort "Cannot extract boot.img"
+    umount "$part/cust" 2>/dev/null || true
+    "$tmp/bin/mke2fs" -t ext4 -F "$part/cust" || abort "Cannot format cust"
+    dd if="$tmp/images/boot.img" of="$part/cust" bs=4M || abort "Cannot flash cust"
+  fi
+  mkdir -p "$esp"
+  mount "$esp_part" "$esp" || abort "Cannot mount ESP"
 else
-  ui_print "images/rootfs.img not found in ZIP, skipping Linux flash.";
-fi;
+  heading "Check Fedora installation"
+  mode=rw
+  if [ ! -e "$linux_part" ] && [ ! -e "$esp_part" ]; then
+    single_boot=true
+    linux_part=$part/userdata
+    esp_part=$part/cust
+    mode=ro
+    ui_print "Single boot: userdata + cust"
+    [ -b "$linux_part" ] && [ -b "$esp_part" ] || abort "Missing userdata or cust"
+  else
+    check_multiboot
+    ui_print "Multi-boot: linux + esp"
+  fi
 
-ui_print "---------------------------------------------";
-ui_print "             Boot Configuration              ";
-ui_print "---------------------------------------------";
-ui_print " ";
-mkdir -p "$tmp/esp";
+  esp=$root/boot/efi
+  mkdir -p "$root"
+  mount -o "$mode" "$linux_part" "$root" || abort "Cannot mount $linux_part"
+  [ -x "$root/usr/bin/rpm" ] && [ -x "$root/usr/libexec/nabu/nabu-uki-regenerate" ] ||
+    abort "Existing Nabu Fedora installation required"
+  mount -o "$mode" "$esp_part" "$esp" || abort "Cannot mount $esp_part"
+  if $single_boot; then
+    grep -q " $esp vfat " /proc/mounts && [ -s "$esp/EFI/BOOT/bootaa64.efi" ] &&
+      [ -s "$esp/EFI/fedora/fedora-linux-nabu.efi" ] || abort "cust is not a Nabu Fedora ESP"
+    mount -o remount,rw "$linux_part" "$root" || abort "Cannot write userdata"
+    mount -o remount,rw "$esp_part" "$esp" || abort "Cannot write cust"
+  fi
 
-if mount | grep -q " $esp_part "; then
-  ui_print "ESP partition is already mounted, forcing unmount...";
-  umount -lf "$esp_part" || abort "Failed to unmount the ESP partition";
-fi;
-mount "$esp_part" "$tmp/esp" || abort "Failed to mount ESP partition";
+  heading "Update kernel and v4l2loopback"
+  mount -t proc proc "$root/proc" || abort "Cannot mount proc"
+  mount -t sysfs sysfs "$root/sys" || abort "Cannot mount sysfs"
+  mount --bind /dev "$root/dev" || abort "Cannot bind /dev"
+  mount -t devpts devpts "$root/dev/pts" || abort "Cannot mount devpts"
+  if [ ! -e "$root/dev/fd" ]; then
+    ln -s /proc/self/fd "$root/dev/fd" || abort "Cannot create /dev/fd"
+    created_dev_fd=true
+  fi
+  pkg_dir=$(mktemp -d "$root/tmp/nabu.XXXXXX") || abort "Cannot stage kernel RPMs"
+  unzip -oq "$ZIPFILE" 'kernel/*.rpm' -d "$pkg_dir" || abort "Cannot extract kernel RPMs"
 
-unzip -o "$ZIPFILE" "efi/*" -d "$tmp" || abort "Failed to extract efi";
-if ! ls "$efi_dir/"* >/dev/null 2>&1; then
-  cp -rf "$tmp/esp/EFI/." "$efi_dir/" || abort "Failed to extract efi from esp";
-  rm -rf "$efi_dir/Microsoft";
-fi;
-mkdir -p "$efi_dir/BOOT";
-if [ -f "$tmp/esp/EFI/BOOT/refind.conf" ]; then
-  cp -f "$tmp/esp/EFI/BOOT/refind.conf" "$efi_dir/BOOT/refind.conf" || abort "Failed to preserve refind.conf";
-fi;
+  run_fedora() {
+    chroot "$root" /usr/bin/env -i PATH=/usr/bin:/usr/sbin HOME=/root TMPDIR=/tmp \
+      "$@" > "$tmp/kernel.log" 2>&1 || {
+      while IFS= read -r line; do ui_print "$line"; done < "$tmp/kernel.log"
+      abort "Stage $step failed"
+    }
+  }
+  ui_print "Installing kernel, headers and v4l2loopback RPMs..."
+  run_fedora /bin/bash -e -s -- "/tmp/${pkg_dir##*/}" <<'EOF'
+cd "$1"
+shopt -s nullglob
+rpms=(kernel/*.rpm)
+[[ ${#rpms[@]} -ge 3 ]] || { echo "Expected kernel, headers/devel, and v4l2loopback RPMs"; exit 1; }
+kver=""
+for r in "${rpms[@]}"; do
+  name=$(rpm -qp --qf '%{NAME}\n' "$r")
+  if [ "$name" = "kernel" ]; then
+    kver=$(rpm -qlp "$r" | sed -n 's|^/usr/lib/modules/\([^/]*\)/vmlinuz$|\1|p; s|^/lib/modules/\([^/]*\)/vmlinuz$|\1|p' | head -n1)
+  fi
+done
+[ -n "$kver" ] || { echo "Cannot determine kernel release from kernel RPM"; exit 1; }
+rpm -Uvh --replacepkgs --oldpackage "${rpms[@]}"
+echo "$kver" > /tmp/nabu_kver
+EOF
+  kver=$(cat "$root/tmp/nabu_kver")
+  rm -f "$root/tmp/nabu_kver"
 
-ui_print "Verifying present bootloader configuration";
-if [ -f "$BCD" ] && ! $bcdctl --check "$BCD" 2>/dev/null | grep -q "testsigning"; then
-  secureboot=true;
-  ui_print "Secure Boot configuration detected. Proceeding to disable it.";
-  umount -lf "$win_part" 2>/dev/null;
-  mkdir -p "$tmp/win" && mount.ntfs "$win_part" "$tmp/win" || abort "Failed to mount Windows";
-  unzip -o "$ZIPFILE" "installer/*" -d "$tmp/win" || abort "Failed to extract installer files";
-  [ -f "$win_installer/pe.img" ] || abort "Secure Boot is enabled in Windows BCD, but installer/pe.img is not bundled. Disable Secure Boot (bcdedit /set {default} testsigning on) and retry.";
-  mkdir -p "$win_installer/efi";
-  cp -rf "$efi_dir/." "$win_installer/efi/" || abort "Failed to stage efi in Windows installer";
-  umount -lf "$esp_part" || abort "Failed to unmount the ESP partition";
-  dd if="$esp_part" of=/sdcard/esp_backup.img bs=64M || abort "Failed to backup esp image";
-  dd if="$win_installer/pe.img" of="$esp_part" bs=64M || abort "Failed to dump pe image";
-  mkdir -p "$dbkp_dir";
-  dd if="${boot_part}${slot}" of="$stockboot_img" bs=64M || abort "Failed to dump stockboot image";
-  # Windows flashes stockboot.img first, then patched boot.img after setup.
+  heading "Rebuild Fedora boot image (UKI)"
+  run_fedora /usr/libexec/nabu/nabu-uki-regenerate "$kver"
+  [ -s "$esp/EFI/fedora/fedora-linux-nabu.efi" ] || abort "Missing Fedora UKI"
+
+  heading "Prepare rEFInd"
+  if [ -f "$esp/EFI/BOOT/refind.conf" ]; then
+    ui_print "Keeping existing refind.conf"
+    cp "$esp/EFI/BOOT/refind.conf" "$tmp/efi/BOOT/refind.conf" || abort "Cannot preserve refind.conf"
+  fi
+  if $single_boot; then
+    cp -rf "$tmp/efi/BOOT/." "$esp/EFI/BOOT/" || abort "Cannot update rEFInd"
+    ui_print "Single-boot kernel, UKI and rEFInd updated."
+    exit 0
+  fi
+  rm -rf "$tmp/efi/fedora"
+fi
+
+heading "Patch boot$slot with DBKP"
+unzip -oq "$ZIPFILE" 'DBKP/*' -d "$tmp" || abort "Cannot extract DBKP"
+cd "$dbkp" || abort "Missing DBKP directory"
+chmod 755 magiskboot DualBootKernelPatcher
+[ -s empty_vendor_boot.img ] || abort "Missing empty_vendor_boot.img"
+size=$(./magiskboot verify "$boot" 2>&1 | awk -F'[][]' '/KERNEL_SZ/ {print $2; exit}')
+if [ -n "$size" ] && [ "$size" -lt 5000000 ]; then
+  abort "Restore the Android boot image before installing DBKP"
+fi
+dd if="$boot" of=boot.img bs=4M || abort "Cannot read boot$slot"
+backup=/sdcard/boot_backup$slot.img
+if [ ! -e "$backup" ]; then
+  ui_print "Backing up boot$slot to $backup"
+  cp boot.img "$backup.tmp" && mv "$backup.tmp" "$backup" || abort "Cannot back up boot$slot"
+fi
+./magiskboot unpack -h boot.img || abort "Cannot unpack Android boot image"
+fd=SM8150_EFI.fd
+fd_size=$(stat -c %s "$fd")
+[ "$fd_size" = 3145728 ] || abort "Invalid Nabu firmware size"
+./DualBootKernelPatcher kernel "$fd" patchedKernel DualBoot.*.cfg ShellCode.*.bin ||
+  abort "Cannot patch Android kernel"
+if ! tail -c "$fd_size" patchedKernel | cmp -s - "$fd"; then
+  ui_print "Replacing previous UEFI firmware..."
+  set -- $(od -An -tu4 -j32 -N24 kernel)
+  [ "$#" = 6 ] && [ "$1:$2:$3:$4:$6" = "2680160256:0:$fd_size:0:0" ] &&
+    [ "$5" -gt 0 ] && [ "$(stat -c %s kernel)" = "$(($5 + fd_size))" ] &&
+    [ "$(stat -c %s patchedKernel)" = "$(($5 + fd_size))" ] &&
+    [ "$(dd if=kernel bs=1 skip=$(($5 + 40)) count=4 2>/dev/null)" = "_FVH" ] ||
+    abort "Unrecognized DBKP layout; refusing to replace firmware"
+  head -c "$5" patchedKernel > kernel.new && cat "$fd" >> kernel.new &&
+    mv kernel.new patchedKernel || abort "Cannot replace old firmware"
+  tail -c "$fd_size" patchedKernel | cmp -s - "$fd" || abort "Firmware verification failed"
+fi
+mv patchedKernel kernel || abort "Missing patched kernel"
+./magiskboot repack boot.img || abort "Cannot repack Android boot image"
+[ -s new-boot.img ] || abort "Missing patched boot image"
+
+BCD=$esp/EFI/Microsoft/Boot/BCD
+blockdev --setrw "$boot" || abort "Cannot write boot$slot"
+if [ -f "$BCD" ] && ! "$tmp/bin/bcdctl" --check "$BCD" 2>/dev/null | grep -q testsigning; then
+  heading "Stage rEFInd and WinPE"
+  [ -s uefi.img ] || abort "Missing uefi.img"
+  mkdir -p "$win"
+  if grep -q "^$(readlink -f "$part/win") /win " /proc/mounts; then
+    mount --bind /win "$win" || abort "Cannot reuse TWRP Windows mount"
+  else
+    mount.ntfs "$part/win" "$win" || abort "Cannot mount Windows"
+  fi
+  unzip -oq "$ZIPFILE" 'installer/*' -d "$win" || abort "Cannot extract WinPE installer"
+  stage=$win/installer
+  mkdir -p "$stage/efi"
+  cp -rf "$tmp/efi/." "$stage/efi/" || abort "Cannot stage EFI"
+  if [ "$esp" = "$root/boot/efi" ]; then
+    cp -rf "$esp/EFI/fedora" "$stage/efi/" || abort "Cannot stage Fedora UKI"
+  fi
+  cp boot.img "$stage/stockboot.img" && cp new-boot.img "$stage/boot.img" || abort "Cannot stage boot images"
+  [ -s "$stage/pe.img" ] && [ "$(stat -c %s "$stage/pe.img")" -le "$(blockdev --getsize64 "$esp_part")" ] ||
+    abort "WinPE image missing or too large for ESP"
+  sync
+  umount "$esp" || abort "Cannot unmount ESP"
+  esp_dev=$(readlink -f "$esp_part") || abort "Cannot resolve ESP device"
+  if grep -q "^$esp_dev /esp " /proc/mounts; then
+    umount /esp || abort "Unmount ESP in TWRP before retrying"
+  fi
+  if grep -q "^$esp_dev " /proc/mounts; then
+    abort "ESP still mounted; refusing to overwrite it"
+  fi
+  heading "Back up ESP and flash WinPE"
+  dd if="$esp_part" of=/sdcard/esp_backup.img bs=64M || abort "Cannot back up ESP"
+  dd if="$stage/pe.img" of="$esp_part" bs=64M || abort "Cannot flash WinPE"
+  dd if=uefi.img of="$boot" bs=4M || abort "Cannot flash UEFI"
 else
-  secureboot=false;
-  ui_print "Un-secure boot configuration found";
-  mkdir -p "$tmp/esp/EFI";
-  cp -rf "$efi_dir/." "$tmp/esp/EFI/" || abort "Failed to stage efi on ESP"
-fi;
-
-# If there is separate boot.img need to be flashed
-unzip -o "$ZIPFILE" "images/boot.img" -d "$tmp" 2>/dev/null;
-if [ ! -f "$tmp/images/boot.img" ]; then
-  ui_print "No separate boot.img found, skipping...";
-else
-  umount -lf "$cust_part" 2>/dev/null;
-  "$mke2fs" -t ext4 -F "$cust_part" || abort "Failed to format cust partition";
-  dd if="$tmp/images/boot.img" of="$cust_part" || abort "Failed to flash boot.img to cust partition!";
-fi;
-
-ui_print " ";
-ui_print "Boot configuration setup completed!";
-
-ui_print "---------------------------------------------";
-ui_print "           DBKP UEFI installation            ";
-ui_print "---------------------------------------------";
-ui_print " ";
-
-# modified from the TWRP A/B Installer Backend by osm0sis, Dees_Troy and topjohnwu
-# target partition without the slot suffix
-target=$boot_part;
-
-name=$(basename $target);
-
-ui_print "Unpacking the DBKP installer...";
-
-unzip -o "$ZIPFILE" "DBKP/*" -d "$tmp" || abort "Failed to extract DBKP!";
-
-cd "$dbkp_dir";
-uefipayload=`(ls *_EFI.fd) 2>/dev/null`;
-dbkpcfg=`(ls DualBoot.*.cfg) 2>/dev/null`;
-shellcode=`(ls ShellCode.*.bin) 2>/dev/null`;
-[ "$uefipayload" ] || abort "No UEFI payload found in zip!";
-[ "$dbkpcfg" ] || abort "No DBKP config found in zip!";
-[ "$shellcode" ] || abort "No DBKP shellcode found in zip!";
-if [ "$uefipayload" ]; then
-  fd_size=$(stat -c %s "$uefipayload" 2>/dev/null || wc -c < "$uefipayload");
-  fd_size=$(echo "$fd_size" | tr -d '[:space:]');
-  [ "$fd_size" = "3145728" ] || abort "Invalid Nabu firmware size: $fd_size";
-fi;
-[ -s "$empty_vendor_boot_img" ] || abort "Missing empty_vendor_boot.img in DBKP!";
-if [ "$secureboot" = true ]; then
-  [ -f "$uefi_img" ] || abort "No uefi.img found in DBKP!";
-fi;
-
-tool="$dbkp_dir/magiskboot";
-patcher="$dbkp_dir/DualBootKernelPatcher";
-chmod 755 "$tool";
-chmod 755 "$patcher";
-
-backuppath="/sdcard/boot_backup";
-ui_print " ";
-ui_print "Current slot: $slot.";
-
-# if [ "$slot" ]; then
-  if [ "$uefipayload" ]; then
-    verify_boot;
-    ui_print "Running image patcher on $name$slot...";
-    dd if="$target$slot" of=boot.img || abort "Failed to dump image!";
-
-    backupfile="$backuppath$slot.img";
-    if [ ! -e "$backupfile" ]; then
-      ui_print "Backing up original boot$slot.img...";
-      cp -f boot.img "$backupfile.tmp" && mv -f "$backupfile.tmp" "$backupfile" || abort "Failed to back up boot$slot!";
-      ui_print "Original boot$slot backed up to $backupfile!";
-    else
-      ui_print "Keeping existing boot backup at $backupfile";
-    fi;
-
-    $tool unpack -h boot.img || abort "Failed to unpack image!";
-
-    $patcher kernel "$uefipayload" patchedKernel $dbkpcfg $shellcode || abort "Failed to patch the kernel";
-
-    # DBKP can retain the previous FD on re-patch. Only replace a verified
-    # Nabu trailer: the original header stores base, FD size, and kernel
-    # length at 0x20.
-    if ! tail -c "$fd_size" patchedKernel | cmp -s - "$uefipayload"; then
-      set -- $(od -An -tu4 -j32 -N24 kernel);
-      if [ "$#" -ne 6 ] ||
-         [ "$1:$2:$3:$4:$6" != "2680160256:0:$fd_size:0:0" ] ||
-         [ "$5" -le 0 ] ||
-         [ "$(stat -c %s kernel)" != "$(($5 + fd_size))" ] ||
-         [ "$(stat -c %s patchedKernel)" != "$(($5 + fd_size))" ] ||
-         [ "$(dd if=kernel bs=1 skip=$(($5 + 40)) count=4 2>/dev/null)" != "_FVH" ]; then
-        abort "Unrecognized DBKP layout; refusing to replace firmware";
-      fi;
-      head -c "$5" patchedKernel > kernel.new || abort "Failed to stage firmware replacement";
-      cat "$uefipayload" >> kernel.new || abort "Failed to append firmware";
-      mv -f kernel.new patchedKernel || abort "Failed to replace old firmware";
-      tail -c "$fd_size" patchedKernel | cmp -s - "$uefipayload" || abort "Firmware verification failed";
-    fi;
-    mv -f patchedKernel kernel || abort "Failed to install patched kernel";
-
-    $tool repack boot.img || abort "Failed to repack image!";
-    [ -s new-boot.img ] || abort "Missing patched boot image!";
-    $tool cleanup;
-  fi;
-# else
-#   ui_print "Failed to get current slot!";
-#   abort "Exiting...";
-# fi;
-
-blockdev --setrw "$target$slot";
-if [ "$secureboot" = true ]; then
-  cp -f "$stockboot_img" "$win_installer/stockboot.img" || abort "Failed to copy stock boot image to win/installer";
-  cp -f "$dbkp_dir/new-boot.img" "$win_installer/boot.img" || abort "Failed to copy patched boot image to win/installer";
-  ui_print "Secure Boot: staged stock and patched boot images in win/installer";
-  ui_print "Secure Boot: temporarily flashing uefi.img to $name$slot...";
-  # WinPE installer restores stock boot, then patched boot after setup.
-  dd if="$uefi_img" of="$target$slot" bs=4M || abort "Failed to flash uefi.img";
-  sync;
-  umount -lf "$win_part" 2>/dev/null;
-else
-  dd if=new-boot.img of="$target$slot" bs=4M || abort "Failed to flash patched boot image";
-  sync;
-fi;
-ui_print "Flashing empty vendor_boot$slot...";
-dd if="$empty_vendor_boot_img" of="$vendor_boot_part$slot" bs=4M || abort "Failed to flash empty vendor_boot$slot";
-sync;
-rm -f new-boot.img;
-
-if [ "$uefipayload" ]; then
-  ui_print " ";
-  ui_print "Image patching complete!";
-fi;
-umount -lf "$win_part" "$esp_part" 2>/dev/null;
-ui_print " ";
-ui_print "Done flashing EFI!";
+  heading "Install rEFInd and flash boot$slot"
+  mkdir -p "$esp/EFI"
+  cp -rf "$tmp/efi/." "$esp/EFI/" || abort "Cannot install EFI files"
+  dd if=new-boot.img of="$boot" bs=4M || abort "Cannot flash boot$slot"
+fi
+heading "Flash vendor_boot$slot"
+dd if=empty_vendor_boot.img of="$part/vendor_boot$slot" bs=4M || abort "Cannot flash vendor_boot$slot"
+cd /
+ui_print "Kernel and EFI installation complete."

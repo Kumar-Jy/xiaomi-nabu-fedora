@@ -103,12 +103,27 @@ jobs:
           test -s ./installer/pe.img
 
       - name: Build rEFInd update ZIP
+        env:
+          KERNEL_NEVRA: ${{ steps.rootfs.outputs.kernel_nevra }}
         run: |
           set -euo pipefail
-          mkdir -p efi
+          mkdir -p efi kernel
           sudo cp -a ./rootfs/boot/efi/EFI/. ./efi/
           sudo chown -R "$USER:$USER" ./efi/
-          zip -q -5 -r fedora-nabu-refind.zip META-INF bin DBKP efi installer -x 'efi/fedora/*'
+          kernel_suffix="${KERNEL_NEVRA#kernel-}"
+          kernel_suffix="${kernel_suffix%.aarch64}"
+          for f in \
+            "kernel-${kernel_suffix}.aarch64.rpm" \
+            "kernel-devel-${kernel_suffix}.aarch64.rpm" \
+            "kernel-headers-${kernel_suffix}.aarch64.rpm"; do
+            [ -f "nabu-rpm-repo/$f" ] || { echo "Missing nabu-rpm-repo/$f" >&2; exit 1; }
+            cp "nabu-rpm-repo/$f" kernel/
+          done
+          v4l2_rpm=$(find nabu-rpm-repo -maxdepth 1 -name 'v4l2loopback-[0-9]*.aarch64.rpm' | sort -V | tail -n1)
+          [ -n "$v4l2_rpm" ] && [ -f "$v4l2_rpm" ] || { echo "Missing v4l2loopback RPM in nabu-rpm-repo" >&2; exit 1; }
+          cp "$v4l2_rpm" kernel/
+          zip -q -5 -r fedora-nabu-refind.zip META-INF bin DBKP efi installer kernel -x 'efi/fedora/*'
+          rm -rf kernel
           unzip -tq fedora-nabu-refind.zip
           entries=$(unzip -Z1 fedora-nabu-refind.zip)
           for file in \
@@ -123,6 +138,9 @@ jobs:
               echo "Missing $file in rEFInd update ZIP" >&2; exit 1;
             }
           done
+          test "$(grep -Ec '^kernel/[^/]+\.aarch64\.rpm$' <<< "$entries")" -eq 4 || {
+            echo "Expected 4 kernel/v4l2loopback RPMs in rEFInd update ZIP" >&2; exit 1;
+          }
           if grep -Eq '^(images/|efi/fedora/)' <<< "$entries"; then
             echo "Unexpected partition image or prebuilt UKI in rEFInd update ZIP" >&2
             exit 1
